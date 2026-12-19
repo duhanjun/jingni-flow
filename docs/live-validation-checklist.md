@@ -22,27 +22,39 @@
 
 ### 0.2 统一风控配置
 
-真实报单前，先把运行配置压到最小，再显式打开 `dry_run=False`。测试结束后立刻恢复
-`dry_run=True`。
+真实报单前，先把运行配置压到最小，再用带外授权显式打开 `dry_run=False`。测试结束后
+立刻恢复 `dry_run=True`。
 
 ```python
-# 进入真实报单测试前
+# 进入真实报单测试前：收紧限额（单向收紧，无需授权）
 jingni_set_risk(
     {
-        "dry_run": False,
         "max_order_amount": 100,       # 只允许 100 股
         "max_order_value": 20000.0,    # 防止价格异常放大金额
         "max_daily_orders": 2,         # 只够“报单 + 撤单/补单”
         "repeat_window_seconds": 10,   # 防重复下单
-        "kill_switch": False,
     },
     trade_mode=trade_mode,
     context_data=context,
 )
+# 放开 dry_run 需带外授权凭据（由部署侧注入 JINGNI_RISK_AUTH_TOKEN）
+jingni_set_risk(
+    {"dry_run": False},
+    trade_mode=trade_mode,
+    context_data=context,
+    authorization=os.environ.get("JINGNI_RISK_AUTH_TOKEN"),
+)
 
 # 测试结束后恢复安全态
 jingni_set_risk(
-    {"dry_run": True, "max_order_amount": 100000, "max_daily_orders": 100},
+    {"dry_run": True},
+    trade_mode=trade_mode,
+    context_data=context,
+    authorization=os.environ.get("JINGNI_RISK_AUTH_TOKEN"),
+)
+# 收紧立即生效（无需授权；下一次测试再按需带外放开放额）
+jingni_set_risk(
+    {"max_order_amount": 100, "max_daily_orders": 2},
     trade_mode=trade_mode,
     context_data=context,
 )
@@ -50,11 +62,12 @@ jingni_set_risk(
 
 规则：
 
-- `dry_run=False` 只允许在专门的“真实报单”步骤出现；不要把它写进策略默认配置。
+- `dry_run=False` 只允许在专门的“真实报单”步骤出现；不要把它写进策略默认配置；
+  运行时修改必须提供带外授权凭据，否则抛 `RiskRejected(RISK_AUTH_REQUIRED)`。
 - 真实报单只允许 **100 股、限价单**；不使用市价单、不一次性平掉多只持仓。
 - 若挂单成交，不要为了“当天清仓”去卖；A 股 T+1，当天买入不可卖。记录持仓，次一交易日再卖。
 - `jingni_kill_switch` 会撤掉未完成委托并阻止后续下单；测试完确认无未完成委托后，
-  才可用 `jingni_set_risk({"kill_switch": False}, ...)` 复位。
+  才可用 `jingni_set_risk({"kill_switch": False}, ..., authorization=os.environ.get("JINGNI_RISK_AUTH_TOKEN"))` 带外授权复位。
 
 ### 0.3 冻结构建产物
 
@@ -233,7 +246,7 @@ PTrade 如果报 `[120162][超过涨跌停范围]`，先看 `[VALIDATION][PRICE]
       返回撤单数量（以平台返回为准，至少确认目标单被撤）；该单变 `CANCELED`。
 - [ ] kill switch 开启后再调用 `jingni_order_amount`：被拒绝，reason 含 kill switch；
       终端不出现新委托。
-- [ ] 确认无未完成委托后，`jingni_set_risk({"kill_switch": False}, ...)` 复位；
+- [ ] 确认无未完成委托后，带外授权 `jingni_set_risk({"kill_switch": False}, ..., authorization=...)` 复位；
       再下一笔 dry-run 单确认恢复正常。
 - [ ] `jingni_close_all(dry_run=True)` 只打印计划，不报单；真实 `close_all` 不在本次
       冒烟中使用（除非有专门授权和持仓）。

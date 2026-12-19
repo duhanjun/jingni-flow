@@ -55,3 +55,49 @@ class DataError(JingniError):
 
 class OrderError(JingniError):
     code = "JINGNI_ORDER_ERROR"
+
+
+class RiskRejected(JingniError):
+    """风控拒绝或风控配置越权修改。"""
+
+    code = "JINGNI_RISK_REJECTED"
+
+    def __init__(self, message, reason_code="RISK_REJECTED", details=None):
+        JingniError.__init__(
+            self, message, code=self.code, details=dict(details or {}, reason_code=reason_code)
+        )
+        self.reason_code = reason_code
+
+
+class PlatformCallError(JingniError):
+    """平台调用失败；``reason_code`` 供调用方做结构化判定。"""
+
+    code = "JINGNI_PLATFORM_CALL_FAILED"
+
+    def __init__(self, message, api=None, reason_code="PLATFORM_CALL_FAILED", details=None):
+        JingniError.__init__(
+            self,
+            message,
+            code=self.code,
+            details=dict(details or {}, api=api, reason_code=reason_code),
+        )
+        self.api = api
+        self.reason_code = reason_code
+
+
+class PlatformCallTimeout(PlatformCallError):
+    code = "JINGNI_PLATFORM_TIMEOUT"
+
+    def __init__(self, message, api=None, details=None):
+        PlatformCallError.__init__(
+            self, message, api=api, reason_code="PLATFORM_TIMEOUT", details=details
+        )
+
+
+class PlatformCircuitOpen(PlatformCallError):
+    code = "JINGNI_PLATFORM_CIRCUIT_OPEN"
+
+    def __init__(self, message, api=None, details=None):
+        PlatformCallError.__init__(
+            self, message, api=api, reason_code="PLATFORM_CIRCUIT_OPEN", details=details
+        )

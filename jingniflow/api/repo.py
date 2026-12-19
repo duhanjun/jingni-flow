@@ -65,7 +65,7 @@ def jingni_participate_reverse_repo(
             print("[JINGNI_SKIP] reverse repo: cash is unavailable in backtest")
         else:
             print("[JINGNI_ORDER_ERROR] cash is unavailable")
-        return None
+        return {"ok": False, "reason_code": "RISK_CASH_UNAVAILABLE"}
     try:
         cash = float(cash)
         ratio = float(cash_ratio)
@@ -85,7 +85,7 @@ def jingni_participate_reverse_repo(
         price = 0.0
     if price <= 0:
         print("[JINGNI_REPO] repo price unavailable, skip")
-        return None
+        return {"ok": False, "reason_code": "RISK_REPO_PRICE_UNAVAILABLE"}
     if effective_dry_run:
         print("[JINGNI_REPO] dry_run: {0} x {1} @ {2}".format(code, amount, price))
         return None

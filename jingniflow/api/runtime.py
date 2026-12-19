@@ -5,6 +5,7 @@ import datetime
 
 from ..core.config import RuntimeConfig
 from ..core.contract import normalize_platform
+from ..core.errors import JingniError
 from ..core.runtime import (
     get_default_mode,
     platform_call,
@@ -95,7 +96,10 @@ def jingni_trading_dates(trade_mode, context_data, trading_dates_count):
             return texts[target]
         return None
     except Exception as exc:
-        print("[JINGNI_DATA_ERROR] trading_dates failed: {0}".format(exc))
+        code = getattr(exc, "code", "JINGNI_DATA_ERROR")
+        print("[JINGNI_DATA_ERROR] trading_dates failed: {0}".format(code))
+        if isinstance(exc, JingniError):
+            raise
         return None
 
 
@@ -104,7 +108,10 @@ def jingni_trading_times(trade_mode, context_data):
     try:
         return resolve_context(trade_mode, context_data).now().time()
     except Exception as exc:
-        print("[JINGNI_DATA_ERROR] trading_times failed: {0}".format(exc))
+        code = getattr(exc, "code", "JINGNI_DATA_ERROR")
+        print("[JINGNI_DATA_ERROR] trading_times failed: {0}".format(code))
+        if isinstance(exc, JingniError):
+            raise
         return None
 
 
@@ -174,7 +181,10 @@ def jingni_offset_trade_date(offset, date=None, trade_mode=None, context_data=No
         print("[JINGNI_DATA_ERROR] PTrade date anchor not supported: {0}".format(anchor))
         return None
     except Exception as exc:
-        print("[JINGNI_DATA_ERROR] offset_trade_date failed: {0}".format(exc))
+        code = getattr(exc, "code", "JINGNI_DATA_ERROR")
+        print("[JINGNI_DATA_ERROR] offset_trade_date failed: {0}".format(code))
+        if isinstance(exc, JingniError):
+            raise
         return None
 
 
@@ -262,7 +272,10 @@ def jingni_schedule(
             return task_name
         raise ValueError("unsupported platform: {0}".format(mode))
     except Exception as exc:
-        print("[JINGNI_SCHEDULE] failed: {0}".format(exc))
+        code = getattr(exc, "code", "JINGNI_SCHEDULE_ERROR")
+        print("[JINGNI_SCHEDULE] failed: {0}".format(code))
+        if isinstance(exc, JingniError):
+            raise
         return None
 
 
@@ -312,5 +325,8 @@ def jingni_run_interval(
             )
         raise ValueError("unsupported platform: {0}".format(mode))
     except Exception as exc:
-        print("[JINGNI_SCHEDULE] run_interval failed: {0}".format(exc))
+        code = getattr(exc, "code", "JINGNI_SCHEDULE_ERROR")
+        print("[JINGNI_SCHEDULE] run_interval failed: {0}".format(code))
+        if isinstance(exc, JingniError):
+            raise
         return None

@@ -27,10 +27,10 @@ jobs:
           cache: pip
 
       - name: Install dependencies
+        # pandas 由 pyproject.toml [project].dependencies 声明，不再手工补装。
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
-          python -m pip install pandas numpy
 
       - name: Unit and contract tests
         run: python -m pytest -q
@@ -66,6 +66,29 @@ jobs:
 
       - name: Verify release constraints
         run: python tools/verify_release.py
+
+  # 版本矩阵：主 job 用 Python 3.13（dev 工具链 >=3.8），
+  # 本 job 用 python:3.6.15-slim 容器校验单文件产物 3.6 语法/GBK，
+  # PTrade 3.5.1 仅使用不引用 sys 的单文件产物（由 verify_release 校验）。
+  minimal-install-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Minimal install (declared dependencies only)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+
+      - name: Import smoke
+        run: python -c "import jingniflow; print(jingniflow.jingni_version())"
 
   legacy-py36-static:
     runs-on: ubuntu-latest
@@ -117,7 +140,7 @@ jobs:
 
   release-artifacts:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [quality, legacy-py36-static]
+    needs: [quality, minimal-install-smoke, legacy-py36-static]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -134,7 +157,6 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
-          python -m pip install pandas numpy
 
       - name: Build release artifacts
         run: |

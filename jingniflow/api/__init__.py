@@ -37,6 +37,8 @@ from .risk import (
     jingni_check_order,
     jingni_kill_switch,
     jingni_log,
+    jingni_read_risk_audit_log,
+    jingni_risk_audit_log,
     jingni_set_risk,
 )
 from .runtime import (
@@ -54,6 +56,7 @@ from .trade import (
     jingni_cancel_order,
     jingni_close_all,
     jingni_get_orders,
+    jingni_reconcile_order,
     jingni_get_trades,
     jingni_order_amount,
     jingni_order_market,
@@ -98,6 +101,8 @@ __all__ = [
     "jingni_check_order",
     "jingni_kill_switch",
     "jingni_log",
+    "jingni_risk_audit_log",
+    "jingni_read_risk_audit_log",
     "jingni_set_risk",
     "jingni_now",
     "jingni_offset_trade_date",
@@ -112,6 +117,7 @@ __all__ = [
     "jingni_close_all",
     "jingni_get_orders",
     "jingni_get_trades",
+    "jingni_reconcile_order",
     "jingni_order_amount",
     "jingni_order_market",
     "jingni_order_target_amount",

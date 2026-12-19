@@ -2,23 +2,52 @@
 """风控 API。"""
 
 from ..adapters import get_adapter
+from ..core.config import RISK_CONFIG_FIELDS, apply_risk_update
 from ..core.contract import normalize_code
 from ..core.risk import calc_max_buy, calc_max_sell, check_order, set_kill_switch
 from ..core.runtime import get_default_mode, resolve_context
+from ..core.state import append_audit, get_audit_entries, mask_account_id, read_audit_log
 
 
-def jingni_set_risk(config, trade_mode=None, context_data=None):
-    """更新当前运行上下文的风控配置；支持 dict 或 RuntimeConfig。"""
+def jingni_set_risk(
+    config, trade_mode=None, context_data=None, authorization=None
+):
+    """更新当前运行上下文的风控配置（字段白名单 + 单向收紧 + 带外授权 + 审计）。
+
+    - 只允许修改 ``RISK_CONFIG_FIELDS`` 中的风控字段；
+    - 限额只能调小、重复窗口只能调大、kill switch 只能开启；
+    - ``dry_run=False`` / ``kill_switch=False`` 需提供与环境变量
+      ``JINGNI_RISK_AUTH_TOKEN`` 一致的带外授权凭据；
+    - 每次实际变更写结构化审计日志，可用 ``jingni_risk_audit_log()`` 查询。
+    """
     from ..core.config import RuntimeConfig
 
     context = resolve_context(trade_mode or get_default_mode(), context_data)
     if isinstance(config, RuntimeConfig):
-        context.config = config
+        updates = dict(
+            (key, getattr(config, key)) for key in sorted(RISK_CONFIG_FIELDS)
+        )
     elif isinstance(config, dict):
-        context.config.update(**config)
+        updates = config
     else:
         raise TypeError("config must be dict or RuntimeConfig")
-    return context.config
+    return apply_risk_update(
+        context.config,
+        updates,
+        authorization=authorization,
+        account_id=context.account_id(),
+        platform=context.platform,
+    )
+
+
+def jingni_risk_audit_log():
+    """返回本进程的结构化风控配置变更审计记录。"""
+    return get_audit_entries()
+
+
+def jingni_read_risk_audit_log(path=None):
+    """读取落盘的风控审计日志（JSON Lines）。"""
+    return read_audit_log(path)
 
 
 def jingni_check_order(
@@ -71,9 +100,23 @@ def jingni_calc_max_sell(code, trade_mode=None, context_data=None):
 
 
 def jingni_kill_switch(trade_mode=None, context_data=None, cancel_orders=True):
-    """启用 kill switch：撤掉未完成委托并禁止后续下单。"""
+    """启用 kill switch：撤掉未完成委托并禁止后续下单（带审计）。"""
     context = resolve_context(trade_mode or get_default_mode(), context_data)
+    old = bool(context.config.kill_switch)
     set_kill_switch(context, True)
+    if not old:
+        append_audit(
+            {
+                "event": "risk_config_change",
+                "account_id": mask_account_id(context.account_id()),
+                "platform": context.platform,
+                "field": "kill_switch",
+                "old": old,
+                "new": True,
+                "authorized": True,
+                "source": "jingni_kill_switch",
+            }
+        )
     adapter = get_adapter(context, context.raw)
     count = 0
     if cancel_orders:

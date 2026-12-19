@@ -17,7 +17,15 @@ from ..core.instrument import (
     bool_or_none,
     first_value,
 )
-from ..core.order import SIDE_BUY, coerce_order_ref, make_order, normalize_side
+from ..core.order import (
+    SIDE_BUY,
+    coerce_order_ref,
+    is_terminal,
+    make_client_order_id,
+    make_order,
+    merge_order_reports,
+    normalize_side,
+)
 from ..core.runtime import platform_call
 from .base import BaseAdapter
 
@@ -305,6 +313,9 @@ class QmtAdapter(BaseAdapter):
             pr_type = 42 if str(code).endswith(".SH") else 5
         else:
             pr_type = 11
+        client_order_id = remark or make_client_order_id(
+            self.platform, code, side, amount, price
+        )
         raw = platform_call(
             "passorder",
             op_type,
@@ -316,12 +327,14 @@ class QmtAdapter(BaseAdapter):
             int(amount),
             "JingniFlow",
             2,
-            remark or "",
+            client_order_id,
             self.context.raw,
         )
+        # passorder 不保证返回柜台委托号：只有非空返回值才是已确认的委托号，
+        # client_order_id/remark 不得混作 platform_order_id（供撤单与对账区分）。
         return make_order(
             self.platform,
-            platform_id=raw or remark,
+            platform_id=raw if raw else None,
             code=normalize_code(code),
             side=side,
             price=price,
@@ -330,6 +343,7 @@ class QmtAdapter(BaseAdapter):
             status_code=raw,
             remark=remark,
             raw=raw,
+            client_order_id=client_order_id,
         )
 
     def _latest_order_id(self, remark):
@@ -379,23 +393,21 @@ class QmtAdapter(BaseAdapter):
             return None
         return str(last_id)
 
-    def _resolve_cancel_order_id(self, order_ref):
-        """把下单时的 remark 解析成 QMT 柜台真正的 m_strOrderSysID。
+    def _resolve_cancel_order_id(self, ref):
+        """把类型化 OrderRef 解析成 QMT 柜台确认的 m_strOrderSysID。
 
-        QMT 的 passorder 不返回柜台委托号，order() 只能用 remark 占位。
-        撤单必须用 get_trade_detail_data 里的 m_strOrderSysID，否则
-        cancel(remark, ...) 会失败，委托随后会变成 EXPIRED。
+        - 已确认的 ``platform_order_id`` 直接使用；
+        - 仅有 remark 时，按账户 + 备注在委托列表 / get_last_order_id 中确认真实
+          委托号，未确认则返回 None（不再依赖旧的 validation 字符串前缀特判）。
         """
-        raw_ref = order_ref if isinstance(order_ref, dict) else {}
-        target = (
-            raw_ref.get("platform_order_id")
-            or raw_ref.get("id")
-            or raw_ref.get("remark")
-        )
-        if target is None:
+        typed = coerce_order_ref(ref)
+        if typed is None:
             return None
-        target = str(target)
-        # 先按 remark / 当前引用查找；找到后返回真实柜台委托号。
+        if typed.is_confirmed:
+            return typed.platform_order_id
+        remark = typed.remark
+        if not remark:
+            return None
         try:
             orders = self.get_orders(include_finished=False)
         except Exception:
@@ -403,19 +415,12 @@ class QmtAdapter(BaseAdapter):
         for order in orders:
             if not isinstance(order, dict):
                 continue
-            values = (
-                str(order.get("platform_order_id") or ""),
-                str(order.get("remark") or ""),
-            )
-            if target in values:
+            if str(order.get("remark") or "") == str(remark):
                 actual = order.get("platform_order_id")
                 if actual:
                     return str(actual)
-        # 如果调用方已经给了真实委托号，直接使用。
-        if not target.startswith("validation-"):
-            return target
         # 委托列表尚未回写时，用 get_last_order_id 抢撤单窗口。
-        latest = self._latest_order_id(target)
+        latest = self._latest_order_id(remark)
         if latest:
             return latest
         return None
@@ -423,7 +428,11 @@ class QmtAdapter(BaseAdapter):
     def cancel(self, order_ref):
         order_id = self._resolve_cancel_order_id(order_ref)
         if not order_id:
-            return False
+            return {
+                "ok": False,
+                "reason": "cancel order id unconfirmed",
+                "reason_code": "CANCEL_ORDER_ID_UNCONFIRMED",
+            }
         account = self._account_id()
         account_type = self.context.config.account_type or "stock"
         result = platform_call(
@@ -444,10 +453,10 @@ class QmtAdapter(BaseAdapter):
             order = self._normalize_order(row)
             if status is not None and order["status"] != str(status).upper():
                 continue
-            if not include_finished and order["status"] in ("FILLED", "CANCELED", "REJECTED", "EXPIRED"):
+            if not include_finished and is_terminal(order["status"]):
                 continue
             result.append(order)
-        return result
+        return merge_order_reports(result)
 
     def _normalize_order(self, row):
         instrument = getattr(row, "m_strInstrumentID", "")

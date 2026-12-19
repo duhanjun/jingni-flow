@@ -395,7 +395,9 @@ def test_qmt_cancel_resolves_remark_to_order_sys_id():
     context = QmtContext()
     adapter = QmtAdapter(RuntimeContext("qmt", context, RuntimeConfig(dry_run=False)))
     ref = adapter.order("600000", "BUY", 100, 10, remark="validation-1")
-    assert ref["platform_order_id"] == "validation-1"
+    # passorder 未返回委托号：remark 不再混作 platform_order_id
+    assert ref["platform_order_id"] is None
+    assert ref["remark"] == "validation-1"
     assert adapter.cancel(ref) is True
 
 

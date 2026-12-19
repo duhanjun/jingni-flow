@@ -151,13 +151,33 @@ def check_root_equals_dist():
         raise VerifyError("root jingniflow.py differs from dist/jingniflow_single.py")
 
 
-def exec_trade_mode(text, path):
-    namespace = {"__name__": "verify_release"}
-    try:
-        exec(compile(text, path, "exec"), namespace)
-    except Exception as exc:
-        raise VerifyError("cannot execute {0}: {1}".format(path, exc))
-    return namespace.get("trade_mode")
+def _string_literal(node):
+    if hasattr(ast, "Constant") and isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if not hasattr(ast, "Constant") and isinstance(node, ast.Str):
+        return node.s
+    return None
+
+
+def extract_trade_mode(text, path):
+    """用 ast 静态提取顶层 ``trade_mode = "..."`` 赋值，不执行产物代码。
+
+    单文件尾部存在 ``trade_mode = globals().get("trade_mode", "软件名称")``
+    这类保留既有值的赋值；只接受字符串字面量赋值，跳过其余形式。
+    """
+    tree = parse_tree(text, path, (3, 6))
+    value = None
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        for target in node.targets:
+            if isinstance(target, ast.Name) and target.id == "trade_mode":
+                literal = _string_literal(node.value)
+                if literal is not None:
+                    value = literal
+    if value is None:
+        raise VerifyError("{0} has no trade_mode string literal".format(path))
+    return value
 
 
 def check_smoke_files():
@@ -167,7 +187,7 @@ def check_smoke_files():
         parse_tree(text, path, (3, 6))
         if "SMOKE_REAL_ORDER = False" not in text:
             raise VerifyError("{0} does not default to SMOKE_REAL_ORDER=False".format(name))
-        observed = exec_trade_mode(text, path)
+        observed = extract_trade_mode(text, path)
         if observed != expected:
             raise VerifyError(
                 "{0} trade_mode is {1!r}, expected {2!r}".format(
@@ -193,7 +213,7 @@ def check_validation_files():
         parse_tree(text, path, (3, 6))
         if 'VALIDATION_STAGE = "dry_run"' not in text:
             raise VerifyError("{0} must default to VALIDATION_STAGE='dry_run'".format(name))
-        observed = exec_trade_mode(text, path)
+        observed = extract_trade_mode(text, path)
         if observed != expected:
             raise VerifyError(
                 "{0} trade_mode is {1!r}, expected {2!r}".format(

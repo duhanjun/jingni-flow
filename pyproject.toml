@@ -30,20 +30,30 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Operating System :: OS Independent",
 ]
+# 版本矩阵口径：
+# - 运行时/单文件产物兼容 Python 3.6（QMT 内置 3.6 + GBK；PTrade 3.5.1 仅单文件产物）；
+# - 开发/测试工具链要求 Python >=3.8（与 black target-version/mypy 3.8 一致）；
+# - CI 主 job 使用 Python 3.13，legacy-py36-static 用 python:3.6.15-slim 做语法/GBK 校验。
 requires-python = ">=3.6"
-dependencies = []
+# pandas 是行情 DataFrame 的实际运行时依赖；0.23 为兼容 3.6 的下界，
+# pip 会按各发行版的 Requires-Python 自动选取 3.6 可用的最高版本（1.1.5）。
+# 同时 adapters/base.py 与 api/market.py 惰性导入 pandas，保证最小安装可 import。
+dependencies = [
+    "pandas>=0.23",
+]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=7.0",
-    "pytest-cov>=4.0",
-    "coverage>=7.0",
-    "pyflakes>=3.0",
-    "black>=23.0",
-    "isort>=5.12",
-    "mypy>=1.0",
+    "pytest>=7.0; python_version >= '3.8'",
+    "pytest-cov>=4.0; python_version >= '3.8'",
+    "coverage>=7.0; python_version >= '3.8'",
+    "pyflakes>=3.0; python_version >= '3.8'",
+    "black>=23.0; python_version >= '3.8'",
+    "isort>=5.12; python_version >= '3.8'",
+    "mypy>=1.0; python_version >= '3.8'",
 ]
 
 [project.urls]

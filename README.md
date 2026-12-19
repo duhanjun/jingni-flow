@@ -32,12 +32,12 @@
 - 默认 `RuntimeConfig` 已按 D7 开启安全口径：`dry_run=True`、单笔数量/金额、每日笔数、重复下单窗口均默认生效。实盘前显式传 `RuntimeConfig(dry_run=False)`，并按账户规模调整限额。
 - **Phase 1 订单闭环**：`jingni_order_amount` / `jingni_order_value` 默认返回统一 `OrderRef`，并新增目标持仓、市价单、撤单、全撤、平仓、订单/成交查询、统一账户/持仓、风控 API。旧策略可继续使用旧签名；需要旧返回值时传 `legacy=True`。
 - **QMT 差分引擎**：`jingni_order_target_amount` 会扣除当前持仓与在途委托，部分成交/拒单场景可重复调用收敛；QMT 目标单走 `passorder`。
-- **风控**：所有新增下单入口先过 `core/risk.check_order`；`jingni_kill_switch` 会撤掉未完成委托并阻止后续下单；`dry_run=True` 只检查、不消耗每日笔数。
+- **风控**：所有新增下单入口（含 `jingni_order_*`、`jingni_subscribe_new_stock`、`jingni_subscribe_new_bond`、`jingni_participate_reverse_repo`）先过 `core/risk.check_order` / `check_ipo_order` 统一风控与幂等键；`kill_switch=True` 时申购/新债不产生任何平台调用；`jingni_kill_switch` 会撤掉未完成委托并阻止后续下单；`dry_run=True` 只检查、不消耗每日笔数。运行时 `jingni_set_risk` 只允许单向收紧，`dry_run=False`/`kill_switch=False` 需带外授权并写审计日志，风控状态按脱敏账户标识 + 交易日持久化（见 `docs/config-and-risk.md`）。
 - **Phase 2 交易周边**：新增范围行情 `jingni_get_history_range`、历史数据预热 `jingni_download_history`、标的元数据 `jingni_get_instrument` / `jingni_get_stock_status`、交易日历 `jingni_get_trading_dates` / `jingni_is_trading_day`、交易时段 `jingni_is_trading_time`、秒级定时器 `jingni_run_interval`。范围行情统一返回 DataFrame；日历返回 `YYYYMMDD` 列表；标的元数据返回以规范代码为键的 dict。
-- QMT 兼容内置 Python 3.6 + GBK：`dist/jingniflow_single_gbk.py` 可直接粘贴到策略末尾；包模式请把仓库根目录加入 QMT 的 Python 路径。PTrade 实测 Python 3.5.1，单文件顶层不得出现 `sys`。
+- **Python 版本矩阵**：运行时/单文件产物兼容 Python 3.6（QMT 内置 Python 3.6 + GBK：`dist/jingniflow_single_gbk.py` 可直接粘贴到策略末尾；包模式请把仓库根目录加入 QMT 的 Python 路径）；PTrade 实测 Python 3.5.1，仅使用单文件产物且顶层不得出现 `sys`；开发/测试工具链要求 Python ≥3.8（`pyproject.toml` dev 依赖带环境标记，black/mypy 目标 3.8）；CI 主 job 使用 Python 3.13，`legacy-py36-static` 用 `python:3.6.15-slim` 容器做单文件语法与 GBK 解码检查；`pandas>=0.23` 为声明的运行时依赖且采用惰性导入。
 - 生成单文件：`python tools/build_single.py`；同时刷新根目录旧文件用 `python tools/build_single.py --root`。
 - 构建治理：`python tools/build_single.py --check --root` 校验版本、源码 SHA256、构建时间、产物 SHA256 和 `dist/build-manifest.json`；`python tools/build_smoke.py --check` 校验三端 full 冒烟文件；`python tools/verify_release.py` 校验 QMT GBK/Python 3.6、PTrade 禁 sys/Python 3.5 约束和三端 `trade_mode`。详细设计见 `docs/build-governance-ci.md`。
-- CI：`.github/workflows/ci.yml` 跑 pytest、pyflakes、核心覆盖率门禁、单文件/冒烟构建校验和 release verifier，并用 Python 3.6 容器做 QMT 单文件的语法与 GBK 解码检查；打 `v*` tag 时额外产出 release bundle。
+- CI：`.github/workflows/ci.yml`（Python 3.13）跑 pytest、pyflakes、核心覆盖率门禁、单文件/冒烟构建校验和 release verifier；`minimal-install-smoke` 验证仅 `pip install -e .` 后可直接 `import jingniflow`；`legacy-py36-static` 用 Python 3.6 容器做 QMT 单文件的语法与 GBK 解码检查；打 `v*` tag 时额外产出 release bundle。
 - 测试：`python -m pytest`（当前 78 个单元/契约测试）。
 - 诊断：`jingni_doctor()` 做启动自检；`jingni_capabilities()` 返回 Phase 1/2 能力矩阵，含 `full/degraded/unsupported` 平台级别。
 - 覆盖率门禁：`python -m coverage run -m pytest` + `python -m coverage report`，约束 `core/` 核心契约层 ≥80%；当前 86%，全包约 69%。

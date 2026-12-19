@@ -22,7 +22,9 @@ from ..core.instrument import (
 from ..core.order import (
     SIDE_BUY,
     coerce_order_ref,
+    is_terminal,
     make_order,
+    merge_order_reports,
     normalize_side,
     ref_matches,
 )
@@ -371,10 +373,10 @@ class GoldminerAdapter(BaseAdapter):
             order = self._normalize_order(row)
             if status is not None and order["status"] != str(status).upper():
                 continue
-            if not include_finished and order["status"] in ("FILLED", "CANCELED", "REJECTED", "EXPIRED"):
+            if not include_finished and is_terminal(order["status"]):
                 continue
             result.append(order)
-        return result
+        return merge_order_reports(result)
 
     def get_trades(self, order_ref=None):
         try:

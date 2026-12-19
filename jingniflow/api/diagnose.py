@@ -66,7 +66,7 @@ _CAPABILITIES = {
         "levels": {"goldminer": "full", "qmt": "degraded", "ptrade": "full"},
         "notes": {
             "goldminer": "order_cancel / order_cancel_all",
-            "qmt": "cancel 签名与委托号字段待实测",
+            "qmt": "按账户+备注+时间窗确认 m_strOrderSysID；无确认委托号时明确失败",
             "ptrade": "cancel_order",
         },
     },
@@ -87,7 +87,7 @@ _CAPABILITIES = {
     "risk": {
         "phase": 1,
         "levels": {"goldminer": "full", "qmt": "full", "ptrade": "full"},
-        "notes": "kill switch/限额/重复窗口；默认 dry_run",
+        "notes": "kill switch/限额/重复窗口；默认 dry_run；运行时单向收紧与带外授权审计；状态按脱敏账户+交易日持久化",
     },
     "ipo.stock": {
         "phase": 1,
@@ -97,9 +97,9 @@ _CAPABILITIES = {
             "ptrade": "degraded",
         },
         "notes": {
-            "goldminer": "ipo_get_instruments / ipo_buy",
-            "qmt": "get_ipo_data + passorder；参数待实测",
-            "ptrade": "ipo_stocks_order；返回结构待实测",
+            "goldminer": "ipo_get_instruments / ipo_buy；接入统一风控与幂等键",
+            "qmt": "get_ipo_data + passorder；接入统一风控与幂等键，参数待实测",
+            "ptrade": "ipo_stocks_order；接入统一风控与幂等键，返回结构待实测",
         },
     },
     "ipo.bond": {
@@ -110,9 +110,9 @@ _CAPABILITIES = {
             "ptrade": "degraded",
         },
         "notes": {
-            "goldminer": "ipo_get_instruments / ipo_buy",
-            "qmt": "get_ipo_data + passorder；参数待实测",
-            "ptrade": "ipo_stocks_order；返回结构待实测",
+            "goldminer": "ipo_get_instruments / ipo_buy；接入统一风控与幂等键",
+            "qmt": "get_ipo_data + passorder；接入统一风控与幂等键，参数待实测",
+            "ptrade": "ipo_stocks_order；接入统一风控与幂等键，返回结构待实测",
         },
     },
     "repo.reverse": {

@@ -1,14 +1,23 @@
 # -*- coding: utf-8 -*-
 """行情 API：历史、实时、单字段、多字段。"""
 
-import pandas as pd
-
 from ..adapters import get_adapter
 from ..core.contract import normalize_code, normalize_frequency
-from ..core.errors import ValidationError
+from ..core.errors import DataError, ValidationError
 from ..core.runtime import resolve_context
 
-_EMPTY_SERIES = pd.Series([], dtype=float)
+
+def _pandas():
+    """惰性导入 pandas，使 ``import jingniflow`` 不依赖可选数据分析库。"""
+    try:
+        import pandas as pd
+    except ImportError as exc:
+        raise DataError("pandas is required for history data: {0}".format(exc))
+    return pd
+
+
+def _empty_series():
+    return _pandas().Series([], dtype=float)
 
 
 def _as_count(value):
@@ -168,20 +177,20 @@ def jingni_get_field_n(
         tick = adapter.get_tick([code], [field])
         values = tick.get(code) or {}
         if field in values:
-            return pd.Series([values[field]], dtype=float)
+            return _pandas().Series([values[field]], dtype=float)
     try:
         frame = adapter.get_history(
             code, frequency=freq, count=count + bar_offset, fields=[field]
         )
         series = adapter.column(frame, field)
         if len(series) == 0:
-            return _EMPTY_SERIES
+            return _empty_series()
         if bar_offset:
             series = series.iloc[: -bar_offset]
         return series.reset_index(drop=True)
     except Exception as exc:
         print("[JINGNI_DATA_ERROR] get_field_n failed: {0}".format(exc))
-        return _EMPTY_SERIES
+        return _empty_series()
 
 
 def jingni_get_tick(trade_mode, context_data, security_codes, fields=None):

@@ -1,17 +1,31 @@
 # -*- coding: utf-8 -*-
-"""交易 API：下单、目标持仓、撤单、订单/成交查询。
+"""交易 API：下单、目标持仓、撤单、订单/成交查询与报单对账。
 
 Phase 1 起所有下单入口先经过统一风控；默认返回统一 ``OrderRef``，
 旧代码可传 ``legacy=True`` 取平台原始返回值。``dry_run`` 仍默认继承
 ``RuntimeConfig.dry_run``。
+
+Phase 1 加固：风控拒绝返回带 ``reason_code`` 的结构化结果；下单携带
+``client_order_id`` 幂等键并落待确认台账，失败后可经
+``jingni_reconcile_order`` 按该键对账；平台查询异常不再静默转为空集合。
 """
 
 from ..adapters import get_adapter
 from ..core.contract import normalize_code
-from ..core.errors import JingniError, ValidationError
-from ..core.order import SIDE_BUY, SIDE_SELL
-from ..core.risk import check_order
+from ..core.errors import (
+    JingniError,
+    PlatformCallError,
+    ValidationError,
+)
+from ..core.order import SIDE_BUY, SIDE_SELL, is_terminal, make_client_order_id
+from ..core.risk import check_batch_item, check_order_detailed
 from ..core.runtime import resolve_context
+from ..core.state import (
+    batch_key,
+    load_client_orders,
+    mask_account_id,
+    save_client_orders,
+)
 
 
 def _effective_dry_run(context, dry_run):
@@ -19,16 +33,25 @@ def _effective_dry_run(context, dry_run):
 
 
 def _account_positions(adapter):
+    """查询账户/持仓；平台异常向上抛 PlatformCallError，绝不静默当空数据。"""
     account = None
     positions = []
     try:
         account = adapter.get_account()
-    except Exception:
-        account = None
+    except Exception as exc:
+        raise PlatformCallError(
+            "account query failed: {0}".format(getattr(exc, "reason_code", "PLATFORM_CALL_FAILED")),
+            api="get_account",
+            reason_code=getattr(exc, "reason_code", "PLATFORM_CALL_FAILED"),
+        )
     try:
         positions = adapter.get_positions()
-    except Exception:
-        positions = []
+    except Exception as exc:
+        raise PlatformCallError(
+            "positions query failed: {0}".format(getattr(exc, "reason_code", "PLATFORM_CALL_FAILED")),
+            api="get_positions",
+            reason_code=getattr(exc, "reason_code", "PLATFORM_CALL_FAILED"),
+        )
     return account, positions
 
 
@@ -36,6 +59,31 @@ def _wrap_order(ref, legacy):
     if legacy:
         return ref.get("raw")
     return ref
+
+
+def _risk_result(result):
+    return {
+        "ok": False,
+        "reason": result["reason"],
+        "reason_code": result["reason_code"],
+    }
+
+
+def _record_client_order(context, client_order_id, code, side, amount, price, ref):
+    ledger = load_client_orders()
+    ledger[str(client_order_id)] = {
+        "client_order_id": str(client_order_id),
+        "account_id": mask_account_id(context.account_id()),
+        "platform": context.platform,
+        "trade_date": context.trade_date(),
+        "code": code,
+        "side": side,
+        "amount": amount,
+        "price": price,
+        "platform_order_id": (ref or {}).get("platform_order_id"),
+        "status": "UNCONFIRMED" if not (ref or {}).get("platform_order_id") else "SUBMITTED",
+    }
+    save_client_orders(ledger)
 
 
 def jingni_order_amount(
@@ -51,7 +99,7 @@ def jingni_order_amount(
     unit="share",
     check_sell_available=True,
 ):
-    """按数量下单：正数买入，负数卖出；返回 OrderRef。
+    """按数量下单：正数买入，负数卖出；返回 OrderRef / 结构化风控拒绝。
 
     ``unit`` 首批只支持 ``share``（股票/ETF/可转债统一按“股/张”语义）；
     期货/期权单位延后，不在这里做隐式换算。
@@ -71,7 +119,7 @@ def jingni_order_amount(
         account, positions = _account_positions(adapter)
         side = SIDE_BUY if amount > 0 else SIDE_SELL
         dry = _effective_dry_run(context, dry_run)
-        ok, reason = check_order(
+        result = check_order_detailed(
             context,
             normalize_code(security_code),
             side,
@@ -82,9 +130,13 @@ def jingni_order_amount(
             record=not dry,
             check_sell_available=check_sell_available,
         )
-        if not ok:
-            print("[JINGNI_RISK] {0}".format(reason))
-            return None
+        if not result["ok"]:
+            print(
+                "[JINGNI_RISK] reason_code={0} {1}".format(
+                    result["reason_code"], result["reason"]
+                )
+            )
+            return _risk_result(result)
         if dry:
             print(
                 "[JINGNI_DRY_RUN] {0} {1} x {2} @ {3}".format(
@@ -92,17 +144,32 @@ def jingni_order_amount(
                 )
             )
             return None
-        ref = adapter.order(
-            security_code,
-            side,
-            abs(amount),
-            price,
-            order_type=order_type,
-            remark=remark,
+        client_order_id = remark or make_client_order_id(
+            context.platform, security_code, side, abs(amount), price
+        )
+        _record_client_order(
+            context, client_order_id, security_code, side, abs(amount), price, None
+        )
+        try:
+            ref = adapter.order(
+                security_code,
+                side,
+                abs(amount),
+                price,
+                order_type=order_type,
+                remark=client_order_id,
+            )
+        except Exception:
+            # 保留 UNCONFIRMED 台账，供 jingni_reconcile_order 对账；禁止盲目重试。
+            raise
+        _record_client_order(
+            context, client_order_id, security_code, side, abs(amount), price, ref
         )
         return _wrap_order(ref, legacy)
     except Exception as exc:
-        print("[JINGNI_ORDER_ERROR] amount order failed: {0}".format(exc))
+        print("[JINGNI_ORDER_ERROR] amount order failed: {0}".format(
+            getattr(exc, "reason_code", "JINGNI_ORDER_ERROR")
+        ))
         if isinstance(exc, JingniError):
             raise
         raise JingniError("amount order failed: {0}".format(exc))
@@ -120,7 +187,7 @@ def jingni_order_value(
     legacy=False,
     unit="share",
 ):
-    """按金额下单：正数买入，负数卖出；返回 OrderRef。"""
+    """按金额下单：正数买入，负数卖出；返回 OrderRef 或结构化结果。"""
     try:
         if unit != "share":
             raise ValidationError("only unit='share' is supported in this release")
@@ -135,11 +202,11 @@ def jingni_order_value(
             cash = (account or {}).get("available", (account or {}).get("cash"))
             if cash is None:
                 print("[JINGNI_ORDER_ERROR] cash is unavailable, skip buy")
-                return None
+                return {"ok": False, "reason_code": "RISK_CASH_UNAVAILABLE"}
             budget = min(value, float(cash))
             amount = int((budget // (price * 100)) * 100)
             if amount <= 0:
-                return None
+                return {"ok": False, "reason_code": "RISK_AMOUNT_TOO_SMALL"}
             ref = jingni_order_amount(
                 context,
                 context.raw,
@@ -163,7 +230,7 @@ def jingni_order_value(
         amount = min(requested, available)
         if amount <= 0:
             print("[JINGNI_ORDER_ERROR] no available position to sell")
-            return None
+            return {"ok": False, "reason_code": "RISK_INSUFFICIENT_POSITION"}
         ref = jingni_order_amount(
             context,
             context.raw,
@@ -177,7 +244,9 @@ def jingni_order_value(
         )
         return _wrap_order(ref, legacy) if ref else None
     except Exception as exc:
-        print("[JINGNI_ORDER_ERROR] value order failed: {0}".format(exc))
+        print("[JINGNI_ORDER_ERROR] value order failed: {0}".format(
+            getattr(exc, "reason_code", "JINGNI_ORDER_ERROR")
+        ))
         if isinstance(exc, JingniError):
             raise
         raise JingniError("value order failed: {0}".format(exc))
@@ -191,11 +260,13 @@ def _position_amount(positions, code):
 
 
 def _open_exposure(orders, code):
+    """在途敞口：终态与 UNKNOWN 均不计入在途，避免乱序/未知回报抑制正常下单。"""
     total = 0
     for order in orders or []:
         if order.get("code") != code:
             continue
-        if order.get("status") in ("FILLED", "CANCELED", "REJECTED", "EXPIRED"):
+        status = order.get("status")
+        if is_terminal(status) or status == "UNKNOWN":
             continue
         remaining = int(order.get("amount") or 0) - int(order.get("filled") or 0)
         if order.get("side") == SIDE_BUY:
@@ -246,7 +317,9 @@ def jingni_order_target_amount(
             remark=remark,
         )
     except Exception as exc:
-        print("[JINGNI_ORDER_ERROR] target amount failed: {0}".format(exc))
+        print("[JINGNI_ORDER_ERROR] target amount failed: {0}".format(
+            getattr(exc, "reason_code", "JINGNI_ORDER_ERROR")
+        ))
         if isinstance(exc, JingniError):
             raise
         raise JingniError("target amount failed: {0}".format(exc))
@@ -297,7 +370,7 @@ def jingni_order_market(
     account, positions = _account_positions(adapter)
     side = SIDE_BUY if int(security_amount) > 0 else SIDE_SELL
     dry = _effective_dry_run(context, dry_run)
-    ok, reason = check_order(
+    result = check_order_detailed(
         context,
         normalize_code(security_code),
         side,
@@ -307,25 +380,49 @@ def jingni_order_market(
         positions=positions,
         record=not dry,
     )
-    if not ok:
-        print("[JINGNI_RISK] {0}".format(reason))
-        return None
+    if not result["ok"]:
+        print(
+            "[JINGNI_RISK] reason_code={0} {1}".format(
+                result["reason_code"], result["reason"]
+            )
+        )
+        return _risk_result(result)
     if dry:
         print("[JINGNI_DRY_RUN] {0} market {1} x {2}".format(context.platform, side, abs(int(security_amount))))
         return None
-    return adapter.order(
+    client_order_id = remark or make_client_order_id(
+        context.platform, security_code, side, abs(int(security_amount)), protect_price
+    )
+    _record_client_order(
+        context, client_order_id, security_code, side, abs(int(security_amount)), protect_price, None
+    )
+    ref = adapter.order(
         security_code,
         side,
         abs(int(security_amount)),
         protect_price,
         order_type="market",
-        remark=remark,
+        remark=client_order_id,
     )
+    _record_client_order(
+        context, client_order_id, security_code, side, abs(int(security_amount)), protect_price, ref
+    )
+    return ref
 
 
 def jingni_cancel_order(trade_mode, context_data, order_ref):
+    """撤单；成功沿用 True，无确认委托号等失败返回结构化原因码。"""
     adapter = get_adapter(trade_mode, context_data)
-    return bool(adapter.cancel(order_ref))
+    result = adapter.cancel(order_ref)
+    if result is True:
+        return True
+    if isinstance(result, dict) and result.get("ok") is False:
+        return result
+    return {
+        "ok": False,
+        "reason": "cancel failed",
+        "reason_code": "CANCEL_FAILED",
+    }
 
 
 def jingni_cancel_all(trade_mode, context_data):
@@ -334,30 +431,88 @@ def jingni_cancel_all(trade_mode, context_data):
 
 
 def jingni_close_all(trade_mode, context_data, dry_run=None):
+    """按可用持仓平仓；批量幂等续跑，中断后重跑不产生重复委托。"""
     context = resolve_context(trade_mode, context_data)
     adapter = get_adapter(trade_mode, context_data)
+    account_id = context.account_id()
+    day = context.trade_date()
     count = 0
     for position in adapter.get_positions():
         amount = int(position.get("available") or 0)
         if amount <= 0:
             continue
         code = position.get("code")
+        key = batch_key("close_all", code, account_id, day)
+        check = check_batch_item(context, key, record=False, count_order=False)
+        if not check["ok"]:
+            continue
         frame = adapter.get_history(code, "1d", 1)
         series = adapter.column(frame, "close")
         if len(series) == 0:
             continue
-        ref = jingni_order_amount(
-            context,
-            context.raw,
-            code,
-            -amount,
-            float(series.iloc[-1]),
-            dry_run=dry_run,
-            remark="close_all",
-        )
+        # 下单前先登记幂等键：报单异常/进程中断后续跑不重复提交该标的。
+        reserved = check_batch_item(context, key, record=True, count_order=False)
+        if not reserved["ok"]:
+            continue
+        try:
+            ref = jingni_order_amount(
+                context,
+                context.raw,
+                code,
+                -amount,
+                float(series.iloc[-1]),
+                dry_run=dry_run,
+                remark=key,
+            )
+        except Exception:
+            # 已落盘的 batch key 保留，供下次续跑跳过；异常继续向上传播。
+            raise
         if ref:
             count += 1
     return count
+
+
+def jingni_reconcile_order(trade_mode, context_data, client_order_id):
+    """按 ``client_order_id`` 从柜台委托列表确认报单终态。"""
+    adapter = get_adapter(trade_mode, context_data)
+    ledger = load_client_orders()
+    key = str(client_order_id)
+    pending = ledger.get(key)
+    if pending is None:
+        return {
+            "ok": False,
+            "reason_code": "CLIENT_ORDER_ID_UNKNOWN",
+            "client_order_id": key,
+        }
+    orders = adapter.get_orders(include_finished=True)
+    platform_id = pending.get("platform_order_id")
+    matched = None
+    for order in orders or []:
+        if not isinstance(order, dict):
+            continue
+        if (
+            str(order.get("remark") or "") == key
+            or str(order.get("client_order_id") or "") == key
+            or (platform_id and str(order.get("platform_order_id") or "") == str(platform_id))
+        ):
+            matched = order
+            break
+    if matched is None:
+        return {
+            "ok": False,
+            "reason_code": "ORDER_NOT_FOUND",
+            "client_order_id": key,
+        }
+    pending["status"] = matched.get("status")
+    pending["platform_order_id"] = matched.get("platform_order_id")
+    ledger[key] = pending
+    save_client_orders(ledger)
+    return {
+        "ok": True,
+        "reconciled": True,
+        "client_order_id": key,
+        "order": matched,
+    }
 
 
 def jingni_get_orders(trade_mode, context_data, status=None, include_finished=True):
@@ -376,5 +531,7 @@ def jingni_portfolio_value(context, field):
         adapter = get_adapter(context, context.raw)
         return adapter.get_portfolio(field)
     except Exception as exc:
-        print("[JINGNI_DATA_ERROR] portfolio {0} failed: {1}".format(field, exc))
+        print("[JINGNI_DATA_ERROR] portfolio {0} failed: {1}".format(
+            field, getattr(exc, "reason_code", "DATA_ERROR")
+        ))
         return None

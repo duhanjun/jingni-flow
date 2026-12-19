@@ -35,6 +35,7 @@ MODULES = [
     "core/contract.py",
     "core/order.py",
     "core/risk.py",
+    "core/state.py",
     "core/config.py",
     "core/runtime.py",
     "core/calendar.py",

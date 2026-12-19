@@ -48,18 +48,41 @@ def init(context):
     jingni_main("qmt", context, config=config, strategy=my_strategy)
 ```
 
-运行中调整：
+运行中调整（**单向收紧，无需授权**）：
 
 ```python
+# 只允许调小限额、调大重复窗口、开启 kill switch；
+# 每次变更写结构化审计日志，可用 jingni_risk_audit_log() 查询。
 jingni_set_risk(
-    {"dry_run": False, "max_order_amount": 100, "max_daily_orders": 2},
+    {"max_order_amount": 100, "max_daily_orders": 2},
     trade_mode="qmt",
     context_data=context,
 )
 ```
 
+放开风控（`dry_run=False`、`kill_switch=False` 或放宽限额）属于**带外授权**操作，
+只能在初始化时通过 `RuntimeConfig(...)` 设定，或在运行前由运维/部署侧注入环境变量
+`JINGNI_RISK_AUTH_TOKEN` 后再显式传入同一凭据：
+
+```python
+# 需带外授权：环境变量 JINGNI_RISK_AUTH_TOKEN 与 authorization 一致才放行
+jingni_set_risk(
+    {"dry_run": False},
+    trade_mode="qmt",
+    context_data=context,
+    authorization=os.environ.get("JINGNI_RISK_AUTH_TOKEN"),
+)
+```
+
+未授权时 `jingni_set_risk({"dry_run": False})` 抛 `RiskRejected`（`reason_code="RISK_AUTH_REQUIRED"`），
+不会修改配置。审计日志含脱敏账户标识、字段名、旧值/新值与是否授权，
+可用 `jingni_risk_audit_log()`（内存）或 `jingni_read_risk_audit_log()`（需设置
+`JINGNI_RISK_AUDIT_LOG` 落盘）查询。
+
 注意：`RuntimeConfig` 是运行上下文配置，单文件模式下不要把它写成模块级可变
-全局；不同平台/账户分别设置。
+全局；不同平台/账户分别设置。风控状态按 `(脱敏账户标识, 交易日)` 持久化于
+`JINGNI_RISK_STATE_DIR`（默认 `<cwd>/.jingniflow/risk-state`），重启后当日笔数、
+重复窗口与 kill switch 不丢失。
 
 ## 3. 四个阶段
 
@@ -91,10 +114,15 @@ count = jingni_kill_switch(trade_mode="qmt", context_data=context)
 2. 调用 `jingni_kill_switch()`；
 3. 确认终端委托变成 `CANCELED`；
 4. 再调用下单，确认被拒绝；
-5. 确认无未完成委托后，复位：
+5. 确认无未完成委托后，需带外授权才能复位（无授权会抛 `RiskRejected`）：
 
 ```python
-jingni_set_risk({"kill_switch": False}, trade_mode="qmt", context_data=context)
+jingni_set_risk(
+    {"kill_switch": False},
+    trade_mode="qmt",
+    context_data=context,
+    authorization=os.environ.get("JINGNI_RISK_AUTH_TOKEN"),
+)
 ```
 
 不要在还有持仓/在途委托时把 kill switch 当成“平仓工具”；它只负责撤单和禁单。

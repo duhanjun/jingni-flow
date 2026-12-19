@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
 """适配器基类：只负责原生调用、字段映射和异常翻译。"""
 
-import pandas as pd
-
 from ..core.contract import (
     canonical_tick_field,
     normalize_code,
@@ -11,6 +9,19 @@ from ..core.contract import (
 )
 from ..core.errors import DataError
 from ..core.order import make_order
+
+
+def _pandas():
+    """惰性导入 pandas：仅在实际使用行情 DataFrame 时加载。
+
+    这样 ``import jingniflow`` 在无 pandas 的最小安装/PTrade 环境下也能成功；
+    真正调用行情转换时给出明确的数据错误。
+    """
+    try:
+        import pandas as pd
+    except ImportError as exc:
+        raise DataError("pandas is required for history data: {0}".format(exc))
+    return pd
 
 
 class BaseAdapter(object):
@@ -168,6 +179,7 @@ class BaseAdapter(object):
 
     def frame(self, data, code=None):
         """把平台返回统一成 DataFrame，并处理 QMT 的字典/多级列。"""
+        pd = _pandas()
         if data is None:
             return pd.DataFrame()
         current = data
@@ -229,6 +241,7 @@ class BaseAdapter(object):
 
     def column(self, frame, field):
         """从 DataFrame 取字段列，兼容单列/多级列/字段别名。"""
+        pd = _pandas()
         if frame is None or frame.empty:
             return pd.Series([], dtype=float)
         if field in frame.columns:

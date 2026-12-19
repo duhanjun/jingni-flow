@@ -17,7 +17,14 @@ from ..core.instrument import (
     first_value,
     records,
 )
-from ..core.order import SIDE_BUY, coerce_order_ref, make_order, normalize_side
+from ..core.order import (
+    SIDE_BUY,
+    coerce_order_ref,
+    is_terminal,
+    make_order,
+    merge_order_reports,
+    normalize_side,
+)
 from ..core.runtime import platform_call
 from .base import BaseAdapter
 
@@ -342,12 +349,7 @@ class PtradeAdapter(BaseAdapter):
             order = self._normalize_order(row)
             if status is not None and order["status"] != str(status).upper():
                 continue
-            if not include_finished and order["status"] in (
-                "FILLED",
-                "CANCELED",
-                "REJECTED",
-                "EXPIRED",
-            ):
+            if not include_finished and is_terminal(order["status"]):
                 continue
             order_key = order.get("platform_order_id") or (
                 str(order.get("code")),
@@ -359,7 +361,7 @@ class PtradeAdapter(BaseAdapter):
                 continue
             seen.add(order_key)
             result.append(order)
-        return result
+        return merge_order_reports(result)
 
     def _safe_code(self, code):
         try:
