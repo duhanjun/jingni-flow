@@ -78,6 +78,20 @@ def test_single_file_build_and_py36_grammar():
         assert not isinstance(node, ast.JoinedStr)
         assert not isinstance(node, ast.AnnAssign)
 
+    # 校验前先构建 validation 产物（与 CI 的 build_validation 步骤对齐），
+    # 保证干净检出下 verify_release 能找到三类 validation full 文件。
+    subprocess.check_call(
+        [sys.executable, os.path.join("tools", "build_validation.py")], cwd=ROOT
+    )
+    subprocess.check_call(
+        [
+            sys.executable,
+            os.path.join("tools", "build_validation.py"),
+            "--check",
+        ],
+        cwd=ROOT,
+    )
+
     subprocess.check_call(
         [sys.executable, os.path.join("tools", "verify_release.py")], cwd=ROOT
     )
